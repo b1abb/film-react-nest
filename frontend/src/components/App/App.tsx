@@ -51,7 +51,9 @@ function App() {
             {(state.modal === 'places' && data.session) && <SelectPlaces
                 hall={{ rows: data.session.rows, seats: data.session.seats }}
                 taken={data.session.taken}
-                selected={state.basket}
+                selected={state.basket.filter(ticket =>
+                    ticket.film === data.session?.film && ticket.session === data.session.id
+                )}
                 onSelect={handlers.selectPlace}
             />}
 
@@ -67,7 +69,7 @@ function App() {
 
             {(state.modal === 'success') && <Message
                 title={'Заказ оформлен'}
-                description={'Билеты уже у вас на почте'}
+                description={'Места забронированы'}
                 action={'На главную'}
                 onClick={handlers.closeModal}
             />}
