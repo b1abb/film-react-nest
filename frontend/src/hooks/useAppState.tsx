@@ -1,6 +1,6 @@
-import {ReactNode, Reducer, useEffect, useReducer, useRef} from "react";
-import {Actions, appReducer, AppState, initialState, Modals} from "../utils/state.ts";
-import {Contacts, FilmAPI, IFilmAPI, Movie, Session} from "../utils/api.ts";
+import {ReactNode, Reducer, useEffect, useReducer, useRef, useState} from "react";
+import {Actions, appReducer, AppState, initialState, Modals, ticketKey} from "../utils/state.ts";
+import {Contacts, FilmAPI, IFilmAPI, Movie} from "../utils/api.ts";
 import {API_URL, CDN_URL} from "../utils/constants.ts";
 import {Button} from "../components/Button/Button.tsx";
 
@@ -14,6 +14,7 @@ const flow : Record<Modals, { next: Modals | null, prev: Modals | null }> = {
 
 export function useAppState() {
     const [state, dispatch] = useReducer<Reducer<AppState, Actions>>(appReducer, initialState);
+    const [isBooking, setIsBooking] = useState(false);
 
     const api = useRef<IFilmAPI>(new FilmAPI(
         CDN_URL,
@@ -22,31 +23,42 @@ export function useAppState() {
 
     const preview = state.films.find(film => film.id === state.selectedFilm);
     const session = state.schedule.find(session => session.id === state.selectedSession);
-    const basket = state.basket.map(ticket => ({
-        id: `${ticket.row}:${ticket.seat}`,
-        place: `${ticket.row} ряд, ${ticket.seat} место`,
-        price: `${ticket.price}₽`,
-        session: `${ticket.day} ${ticket.time}`
-    }));
+    const basket = state.basket.map(ticket => {
+        const title = state.films.find(film => film.id === ticket.film)?.title;
+        const session = `${ticket.day} ${ticket.time}`;
+        return {
+            id: ticketKey(ticket),
+            place: `${ticket.row} ряд, ${ticket.seat} место`,
+            price: `${ticket.price}₽`,
+            session: title ? `${title}, ${session}` : session
+        };
+    });
 
     const setFilms = (items: Movie[]) => dispatch({ type: 'setFilms', payload: items });
     const setSelectedFilm = (id: string) => dispatch({ type: 'selectFilm', payload: id });
-    const setCurrentSchedule = (items: Session[]) => dispatch({ type: 'setSchedule', payload: items });
     const selectSession = (id: string) => dispatch({ type: 'selectSession', payload: id });
     const selectPlace = (place: string) => dispatch({ type: 'addToBasket', payload: place });
-    const removeTicket = (place: string) => dispatch({ type: 'removeFromBasket', payload: place });
+    const removeTicket = (id: string) => dispatch({ type: 'removeFromBasket', payload: id });
     const closeModal = () => dispatch({ type: 'closeModal' });
     const setContacts = (contacts: Contacts) => dispatch({ type: 'setContacts', payload: contacts });
 
-    const orderTickets = () => {
-        api.current.orderTickets({
-            email: state.contacts.email,
-            phone: state.contacts.phone,
-            tickets: state.basket
-        }).then(() => {
+    const orderTickets = async () => {
+        setIsBooking(true);
+        dispatch({ type: 'setError', payload: '' });
+        try {
+            await api.current.orderTickets({
+                email: state.contacts.email,
+                phone: state.contacts.phone,
+                tickets: state.basket
+            });
             dispatch({ type: 'clearBasket' });
             dispatch({ type: 'openModal', payload: 'success' });
-        });
+        } catch (error) {
+            const message = typeof error === 'string' ? error : 'Не удалось оформить заказ';
+            dispatch({ type: 'setError', payload: message });
+        } finally {
+            setIsBooking(false);
+        }
     };
 
     const go = (direction: 'next' | 'prev') => () => {
@@ -75,9 +87,9 @@ export function useAppState() {
                 disabled={state.basket.length === 0}
             />,
             'contacts': <Button
-                label={"Оплатить"}
+                label={isBooking ? "Бронируем…" : "Оплатить"}
                 onClick={orderTickets}
-                disabled={!state.contacts.email || !state.contacts.phone}
+                disabled={isBooking || !state.contacts.email || !state.contacts.phone}
             />,
             'success': null
         };
@@ -89,8 +101,11 @@ export function useAppState() {
         dispatch({ type: 'openModal', payload: 'basket' });
     };
     const handleOpenFilm = () => {
-        if (state.selectedFilm) {
-            api.current.getFilmSchedule(state.selectedFilm).then(setCurrentSchedule);
+        const film = state.selectedFilm;
+        if (film) {
+            api.current.getFilmSchedule(film).then(sessions => {
+                dispatch({ type: 'setSchedule', payload: { film, sessions } });
+            });
         }
     };
 

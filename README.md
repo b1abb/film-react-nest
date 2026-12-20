@@ -6,7 +6,7 @@
 
 Установите MongoDB скачав дистрибутив с официального сайта или с помощью пакетного менеджера вашей ОС. Также можно воспользоваться Docker (см. ветку `feat/docker`.
 
-Выполните скрипт `test/mongodb_initial_stub.js` в консоли `mongo`.
+Загрузите данные из `backend/test/mongodb_initial_stub.json` командой `mongoimport --db practicum --collection films --file backend/test/mongodb_initial_stub.json --jsonArray` из корня проекта.
 
 ### Бэкенд
 
@@ -27,7 +27,7 @@ MongoDB должна быть установлена и запущена.
 
 Запустите бэкенд:
 
-`npm start:debug`
+`npm run start:debug`
 
 Для проверки запустите API-сценарии ниже.
 

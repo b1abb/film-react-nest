@@ -17,11 +17,12 @@ export interface AppState {
 export type Actions =
     | { type: 'setFilms', payload: Movie[] }
     | { type: 'selectFilm', payload: string }
-    | { type: 'setSchedule', payload: Session[] }
+    | { type: 'setSchedule', payload: { film: string; sessions: Session[] } }
     | { type: 'selectSession', payload: string }
     | { type: 'addToBasket', payload: string }
     | { type: 'removeFromBasket', payload: string }
     | { type: 'setContacts', payload: Contacts }
+    | { type: 'setError', payload: string }
     | { type: 'openModal', payload: Modals }
     | { type: 'closeModal' }
     | { type: 'clearBasket' };
@@ -41,44 +42,36 @@ export const initialState: AppState = {
     isError: false
 };
 
+export const ticketKey = ({ film, session, row, seat }: Ticket) =>
+    `${film}:${session}:${row}:${seat}`;
+
+const removeTicket = (state: AppState, key: string): AppState => ({
+    ...state,
+    basket: state.basket.filter(ticket => ticketKey(ticket) !== key)
+});
+
 const addTicket = (state: AppState, key: string): AppState => {
     const [row, seat] = key.split(':').map(Number);
-    const isExists = state.basket.some(ticket => ticket.row === row && ticket.seat === seat);
     const session = state.schedule.find(session => session.id === state.selectedSession);
-    if (session) {
-        if (!isExists) {
-            const ticket = {
-                film: state.selectedFilm!,
-                session: state.selectedSession!,
-                daytime: session.daytime,
-                day: session.day,
-                time: session.time,
-                row,
-                seat,
-                price: session.price
-            };
-            return {
-                ...state,
-                basket: [...state.basket, ticket]
-            };
-        } else {
-            return {
-                ...state,
-                basket: state.basket.filter(ticket => ticket.row !== row || ticket.seat !== seat)
-            };
-        }
+    if (!session) return state;
+
+    const ticket: Ticket = {
+        film: session.film,
+        session: session.id,
+        daytime: session.daytime,
+        day: session.day,
+        time: session.time,
+        row,
+        seat,
+        price: session.price
+    };
+    const id = ticketKey(ticket);
+    if (state.basket.some(existing => ticketKey(existing) === id)) {
+        return removeTicket(state, id);
     }
 
-    return state;
-}
-
-const removeTicket = (state: AppState, key: string): AppState => {
-    const [row, seat] = key.split(':').map(Number);
-    return {
-        ...state,
-        basket: state.basket.filter(ticket => ticket.row !== row || ticket.seat !== seat)
-    };
-}
+    return { ...state, basket: [...state.basket, ticket] };
+};
 
 const validateOrder = (state: AppState): AppState => {
     const errors = [];
@@ -112,17 +105,21 @@ export function appReducer(state: AppState, action: Actions): AppState {
             return {
                 ...state,
                 films: action.payload,
-                selectedFilm: action.payload[0].id
+                selectedFilm: action.payload[0]?.id ?? null
             };
         case 'selectFilm':
             return {
                 ...state,
-                selectedFilm: action.payload
+                selectedFilm: action.payload,
+                selectedSession: null,
+                schedule: []
             };
         case 'setSchedule':
+            if (action.payload.film !== state.selectedFilm) return state;
             return {
                 ...state,
-                schedule: action.payload,
+                schedule: action.payload.sessions,
+                selectedSession: null,
                 modal: 'schedule'
             };
         case 'selectSession':
@@ -137,6 +134,12 @@ export function appReducer(state: AppState, action: Actions): AppState {
                 ...state,
                 contacts: action.payload
             });
+        case 'setError':
+            return {
+                ...state,
+                message: action.payload,
+                isError: Boolean(action.payload)
+            };
         case 'openModal':
             return {
                 ...state,
@@ -145,7 +148,9 @@ export function appReducer(state: AppState, action: Actions): AppState {
         case 'closeModal':
             return {
                 ...state,
-                modal: null
+                modal: null,
+                message: '',
+                isError: false
             };
         case 'clearBasket':
             return {
