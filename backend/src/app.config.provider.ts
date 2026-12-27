@@ -1,20 +1,21 @@
 import { Provider } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import type { PostgresConnectionOptions } from 'typeorm/driver/postgres/PostgresConnectionOptions';
 
 export const APP_CONFIG = 'CONFIG';
 
 export interface AppConfig {
   port: number;
-  database: { url: string };
+  database: PostgresConnectionOptions;
 }
 
 export const configProvider: Provider<AppConfig> = {
   provide: APP_CONFIG,
   inject: [ConfigService],
   useFactory: (config: ConfigService): AppConfig => {
-    const driver = config.get('DATABASE_DRIVER', 'mongodb');
-    if (driver !== 'mongodb') {
-      throw new Error('DATABASE_DRIVER должен быть mongodb');
+    const driver = config.get('DATABASE_DRIVER', 'postgres');
+    if (driver !== 'postgres') {
+      throw new Error('DATABASE_DRIVER должен быть postgres');
     }
 
     const port = Number(config.get('PORT', '3000'));
@@ -22,9 +23,16 @@ export const configProvider: Provider<AppConfig> = {
       throw new Error('PORT должен быть целым числом от 1 до 65535');
     }
 
+    const url = new URL(config.getOrThrow<string>('DATABASE_URL'));
+    url.username = config.getOrThrow<string>('DATABASE_USERNAME');
+    url.password = config.getOrThrow<string>('DATABASE_PASSWORD');
+
     return {
       port,
-      database: { url: config.getOrThrow<string>('DATABASE_URL') },
+      database: {
+        type: driver,
+        url: url.toString(),
+      },
     };
   },
 };

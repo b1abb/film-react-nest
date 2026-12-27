@@ -1,8 +1,4 @@
-import {
-  BadRequestException,
-  Injectable,
-  ServiceUnavailableException,
-} from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { SessionDto } from '../films/dto/films.dto';
 import { ListDto } from '../list.dto';
@@ -61,12 +57,6 @@ export class OrderService {
     });
     if (result === ReservationResult.Unavailable) {
       throw new BadRequestException({ error: 'Место уже забронировано' });
-    }
-    if (result === ReservationResult.TransactionsRequired) {
-      throw new ServiceUnavailableException({
-        error:
-          'Для заказа на разные фильмы MongoDB должна работать в режиме replica set',
-      });
     }
 
     return new ListDto(confirmed);

@@ -8,7 +8,6 @@ export type Booking = Omit<OrderRequestDto, 'tickets'> & {
 export enum ReservationResult {
   Reserved,
   Unavailable,
-  TransactionsRequired,
 }
 
 export abstract class FilmsRepository {

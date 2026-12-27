@@ -3,58 +3,84 @@ import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Connection, createConnection } from 'mongoose';
 import * as request from 'supertest';
-import { APP_CONFIG } from '../src/app.config.provider';
+import { DataSource } from 'typeorm';
+import { APP_CONFIG, AppConfig } from '../src/app.config.provider';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/configure-app';
-import { FilmRecord } from '../src/repository/film.schema';
-import { FilmsRepository } from '../src/repository/films.repository';
-import { MongoFilmsRepository } from '../src/repository/mongo-films.repository';
+import { Film } from '../src/films/film.entity';
+import { Schedule } from '../src/films/schedule.entity';
+import { TicketRequestDto } from '../src/order/dto/order.dto';
 
-const fixture = JSON.parse(
-  readFileSync(join(__dirname, 'mongodb_initial_stub.json'), 'utf8'),
-) as FilmRecord[];
-const [film, otherFilm] = fixture;
-const [session, nextSession] = film.schedule;
-const [otherSession] = otherFilm.schedule;
 const api = '/api/afisha';
 const contacts = { email: 'test@example.com', phone: '+79999999999' };
-const ticket = { film: film.id, session: session.id, row: 1, seat: 1 };
 
 describe('FILM! API', () => {
   let app: INestApplication;
-  let database: Connection;
+  let database: DataSource;
+  let admin: DataSource;
+  let catalog: Film[];
+  let film: Film;
+  let otherFilm: Film;
+  let session: Schedule;
+  let nextSession: Schedule;
+  let otherSession: Schedule;
+  let ticket: TicketRequestDto;
+  const schema = 'film_e2e_' + randomUUID().replace(/-/g, '');
 
   beforeAll(async () => {
     const url = process.env.TEST_DATABASE_URL;
     if (!url) {
-      throw new Error('Укажите TEST_DATABASE_URL для тестовой MongoDB');
+      throw new Error('Укажите TEST_DATABASE_URL для тестовой PostgreSQL');
     }
-    const dbName = `film_e2e_${randomUUID()}`;
-    database = await createConnection(url, {
-      dbName,
-      serverSelectionTimeoutMS: 3000,
-    }).asPromise();
-    await database.collection<FilmRecord>('films').insertMany(fixture);
 
+    admin = await new DataSource({ type: 'postgres', url }).initialize();
+    await admin.query(`CREATE SCHEMA "${schema}"`);
+
+    const config: AppConfig = {
+      port: 3000,
+      database: {
+        type: 'postgres',
+        url,
+        schema,
+        extra: { options: `-c search_path=${schema}` },
+      },
+    };
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(APP_CONFIG)
-      .useValue({ port: 3000, database: { url } })
-      .overrideProvider(FilmsRepository)
-      .useValue(new MongoFilmsRepository(database))
+      .useValue(config)
       .compile();
 
     app = module.createNestApplication();
     configureApp(app);
     await app.init();
+
+    database = app.get(DataSource);
+    await database.query(
+      readFileSync(join(__dirname, 'postgres_initial_stub.sql'), 'utf8'),
+    );
+
+    catalog = await database.getRepository(Film).find({ order: { id: 'ASC' } });
+    [film, otherFilm] = catalog;
+    const schedules = (filmId: string) =>
+      database.getRepository(Schedule).find({
+        where: { filmId },
+        order: { daytime: 'ASC', hall: 'ASC', id: 'ASC' },
+      });
+    [session, nextSession] = await schedules(film.id);
+    [otherSession] = await schedules(otherFilm.id);
+    ticket = { film: film.id, session: session.id, row: 1, seat: 1 };
   });
 
   afterAll(async () => {
-    if (database) {
-      await database.dropDatabase();
-    }
     await app?.close();
+    if (admin?.isInitialized) {
+      try {
+        await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      } finally {
+        await admin.destroy();
+      }
+    }
   });
 
   const getSchedule = (id = film.id) =>
@@ -69,13 +95,38 @@ describe('FILM! API', () => {
     const { body } = await request(app.getHttpServer())
       .get(`${api}/films`)
       .expect(200);
-    expect(body.total).toBe(fixture.length);
+    expect(body.total).toBe(catalog.length);
     expect(body.items[0]).toMatchObject({
       title: film.title,
       image: film.image,
     });
     expect(body.items[0]).not.toHaveProperty('schedule');
     expect(body.items[0]).not.toHaveProperty('bookings');
+  });
+
+  it('returns the documented schedule shape and rejects an unknown film', async () => {
+    const { body } = await getSchedule().expect(200);
+    expect(body.items[0]).toEqual({
+      id: session.id,
+      daytime: session.daytime,
+      hall: session.hall,
+      rows: session.rows,
+      seats: session.seats,
+      price: session.price,
+      taken: session.taken,
+    });
+    expect(typeof body.items[0].hall).toBe('string');
+    await getSchedule(randomUUID()).expect(404);
+  });
+
+  it('rejects invalid schedule data read from PostgreSQL', async () => {
+    const schedules = database.getRepository(Schedule);
+    await schedules.update(session.id, { daytime: '2024-02-31T10:00:00Z' });
+    try {
+      await getSchedule().expect(500);
+    } finally {
+      await schedules.update(session.id, { daytime: session.daytime });
+    }
   });
 
   it('validates ticket data and rejects the entire invalid order', async () => {
@@ -88,7 +139,7 @@ describe('FILM! API', () => {
     expect(body.items[0].taken).not.toContain('1:7');
   });
 
-  it('confirms tickets from multiple sessions and uses prices from MongoDB', async () => {
+  it('confirms tickets from multiple sessions and uses prices from PostgreSQL', async () => {
     const nextTicket = { ...ticket, session: nextSession.id };
     const { body } = await order([{ ...ticket, price: 1 }, nextTicket]).expect(
       200,
@@ -103,14 +154,23 @@ describe('FILM! API', () => {
       },
       { ...nextTicket, id: expect.any(String), price: nextSession.price },
     ]);
+    await order([ticket]).expect(400);
 
     const saved = await database
-      .collection<FilmRecord>('films')
-      .findOne({ id: film.id });
-    if (!saved) throw new Error('В тестовой базе отсутствует фильм');
-    expect(saved.schedule[0].taken).toContain('1:1');
-    expect(saved.schedule[1].taken).toContain('1:1');
-    expect(saved.bookings).toContainEqual({ ...contacts, tickets: body.items });
+      .getRepository(Schedule)
+      .createQueryBuilder('schedule')
+      .addSelect('schedule.bookings')
+      .where('schedule.id IN (:...ids)', { ids: [session.id, nextSession.id] })
+      .getMany();
+    expect(saved).toHaveLength(2);
+    for (const [index, screening] of [session, nextSession].entries()) {
+      const row = saved.find(({ id }) => id === screening.id);
+      expect(row?.taken).toContain('1:1');
+      expect(row?.bookings).toContainEqual({
+        ...contacts,
+        tickets: [body.items[index]],
+      });
+    }
   });
 
   it('allows only one concurrent request for the same seat', async () => {
@@ -128,7 +188,7 @@ describe('FILM! API', () => {
     expect(body.items[0].taken.includes('1:3')).toBe(b.status === 200);
   });
 
-  it('books different films together on a replica set', async () => {
+  it('books different films in one order', async () => {
     await order([
       { ...ticket, seat: 4 },
       { film: otherFilm.id, session: otherSession.id, row: 1, seat: 4 },
