@@ -1,11 +1,17 @@
-import { Injectable } from '@nestjs/common';
+import {
+  Injectable,
+  InternalServerErrorException,
+  Logger,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ClassConstructor, plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
+import { randomUUID } from 'node:crypto';
 import { DataSource, Repository } from 'typeorm';
 import { FilmDto, SessionDto } from '../films/dto/films.dto';
 import { Film } from '../films/film.entity';
 import { Schedule } from '../films/schedule.entity';
+import { BookingEntity } from '../order/booking.entity';
 import { TicketDto } from '../order/dto/order.dto';
 import {
   Booking,
@@ -22,7 +28,13 @@ function validateDtos<T extends object>(
     const errors = validateSync(item, { whitelist: true });
     if (errors.length > 0) {
       const fields = errors.map(({ property }) => property).join(', ');
-      throw new Error(`Некорректные данные ${dto.name} в БД: ${fields}`);
+      Logger.error(
+        `Некорректные данные ${dto.name} в БД: ${fields}`,
+        PostgresFilmsRepository.name,
+      );
+      throw new InternalServerErrorException({
+        error: 'Внутренняя ошибка сервера',
+      });
     }
   }
   return items;
@@ -32,8 +44,6 @@ function validateDtos<T extends object>(
 export class PostgresFilmsRepository extends FilmsRepository {
   constructor(
     @InjectRepository(Film) private readonly films: Repository<Film>,
-    @InjectRepository(Schedule)
-    private readonly schedules: Repository<Schedule>,
     private readonly dataSource: DataSource,
   ) {
     super();
@@ -45,14 +55,17 @@ export class PostgresFilmsRepository extends FilmsRepository {
   }
 
   async findSchedule(id: string): Promise<SessionDto[] | null> {
-    const filmExists = await this.films.existsBy({ id });
-    if (!filmExists) return null;
+    const film = await this.films
+      .createQueryBuilder('film')
+      .select('film.id')
+      .leftJoinAndSelect('film.schedule', 'schedule')
+      .where('film.id = :id', { id })
+      .orderBy('schedule.daytime', 'ASC')
+      .addOrderBy('schedule.hall', 'ASC')
+      .addOrderBy('schedule.id', 'ASC')
+      .getOne();
 
-    const schedules = await this.schedules.find({
-      where: { filmId: id },
-      order: { daytime: 'ASC', hall: 'ASC', id: 'ASC' },
-    });
-    return validateDtos(SessionDto, schedules);
+    return film ? validateDtos(SessionDto, film.schedule) : null;
   }
 
   async reserve({ tickets, ...contacts }: Booking): Promise<ReservationResult> {
@@ -68,7 +81,6 @@ export class PostgresFilmsRepository extends FilmsRepository {
       // Lock sessions in the same order for overlapping multi-session bookings.
       const screenings = await schedules
         .createQueryBuilder('schedule')
-        .addSelect('schedule.bookings')
         .where('schedule.id IN (:...ids)', {
           ids: [...ticketsBySession.keys()],
         })
@@ -92,10 +104,23 @@ export class PostgresFilmsRepository extends FilmsRepository {
         }
 
         screening.taken = [...taken];
-        screening.bookings.push({ ...contacts, tickets: sessionTickets });
       }
 
       await schedules.save(screenings);
+      const orderId = randomUUID();
+      await manager.insert(
+        BookingEntity,
+        tickets.map(({ id, session, row, seat, daytime, price }) => ({
+          id,
+          orderId,
+          scheduleId: session,
+          row,
+          seat,
+          daytime,
+          price,
+          ...contacts,
+        })),
+      );
       return ReservationResult.Reserved;
     });
   }

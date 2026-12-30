@@ -6,7 +6,6 @@ import {
   ManyToOne,
   PrimaryColumn,
 } from 'typeorm';
-import type { Booking } from '../repository/films.repository';
 import { SessionDto } from './dto/films.dto';
 import { Film } from './film.entity';
 
@@ -46,7 +45,4 @@ export class Schedule implements SessionDto {
 
   @Column('text', { array: true, default: '{}' })
   taken: string[];
-
-  @Column('jsonb', { default: () => "'[]'::jsonb", select: false })
-  bookings: Booking[];
 }

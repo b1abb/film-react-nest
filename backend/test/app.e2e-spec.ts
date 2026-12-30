@@ -1,16 +1,18 @@
-import { INestApplication } from '@nestjs/common';
+import { INestApplication, Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as request from 'supertest';
-import { DataSource } from 'typeorm';
+import { DataSource, In } from 'typeorm';
 import { APP_CONFIG, AppConfig } from '../src/app.config.provider';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/configure-app';
 import { Film } from '../src/films/film.entity';
 import { Schedule } from '../src/films/schedule.entity';
+import { BookingEntity } from '../src/order/booking.entity';
 import { TicketRequestDto } from '../src/order/dto/order.dto';
+import { CreateBookings1767000001000 } from '../src/repository/migrations/1767000001000-create-bookings';
 
 const api = '/api/afisha';
 const contacts = { email: 'test@example.com', phone: '+79999999999' };
@@ -119,12 +121,43 @@ describe('FILM! API', () => {
     await getSchedule(randomUUID()).expect(404);
   });
 
-  it('rejects invalid schedule data read from PostgreSQL', async () => {
+  it('loads the film and its sorted schedule in one query', async () => {
+    const queries = jest.spyOn(database.logger, 'logQuery');
+    try {
+      const { body } = await getSchedule().expect(200);
+      expect(queries).toHaveBeenCalledTimes(1);
+      expect(body.items.slice(0, 2)).toMatchObject([
+        { id: session.id },
+        { id: nextSession.id },
+      ]);
+    } finally {
+      queries.mockRestore();
+    }
+  });
+
+  it('returns an empty schedule for an existing film with no sessions', async () => {
+    const films = database.getRepository(Film);
+    const id = randomUUID();
+    await films.insert({ ...film, id });
+    try {
+      await getSchedule(id).expect(200, { total: 0, items: [] });
+    } finally {
+      await films.delete(id);
+    }
+  });
+
+  it('logs invalid schedule fields without exposing them in the response', async () => {
     const schedules = database.getRepository(Schedule);
     await schedules.update(session.id, { daytime: '2024-02-31T10:00:00Z' });
+    const log = jest.spyOn(Logger, 'error').mockImplementation(() => {});
     try {
-      await getSchedule().expect(500);
+      await getSchedule().expect(500, { error: 'Внутренняя ошибка сервера' });
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('SessionDto в БД: daytime'),
+        'PostgresFilmsRepository',
+      );
     } finally {
+      log.mockRestore();
       await schedules.update(session.id, { daytime: session.daytime });
     }
   });
@@ -156,21 +189,35 @@ describe('FILM! API', () => {
     ]);
     await order([ticket]).expect(400);
 
+    const ids = [session.id, nextSession.id];
     const saved = await database
       .getRepository(Schedule)
-      .createQueryBuilder('schedule')
-      .addSelect('schedule.bookings')
-      .where('schedule.id IN (:...ids)', { ids: [session.id, nextSession.id] })
+      .findBy({ id: In(ids) });
+    const bookings = await database
+      .getRepository(BookingEntity)
+      .createQueryBuilder('booking')
+      .addSelect(['booking.email', 'booking.phone'])
+      .where('booking.scheduleId IN (:...ids)', { ids })
       .getMany();
-    expect(saved).toHaveLength(2);
+    expect(bookings).toHaveLength(2);
+    expect(bookings[0].orderId).toBe(bookings[1].orderId);
     for (const [index, screening] of [session, nextSession].entries()) {
       const row = saved.find(({ id }) => id === screening.id);
       expect(row?.taken).toContain('1:1');
-      expect(row?.bookings).toContainEqual({
+      const booking = bookings.find((b) => b.scheduleId === screening.id);
+      expect(booking).toMatchObject({
         ...contacts,
-        tickets: [body.items[index]],
+        id: body.items[index].id,
+        row: 1,
+        seat: 1,
+        price: screening.price,
+        daytime: screening.daytime,
       });
     }
+    const response = await getSchedule().expect(200);
+    expect(response.text).not.toContain(contacts.email);
+    expect(response.text).not.toContain(contacts.phone);
+    expect(response.body.items[0]).not.toHaveProperty('bookings');
   });
 
   it('allows only one concurrent request for the same seat', async () => {
@@ -186,6 +233,13 @@ describe('FILM! API', () => {
       body.items[0].taken.filter((seat: string) => seat === '1:2'),
     ).toEqual(['1:2']);
     expect(body.items[0].taken.includes('1:3')).toBe(b.status === 200);
+    const bookings = database.getRepository(BookingEntity);
+    expect(
+      await bookings.countBy({ scheduleId: session.id, row: 1, seat: 2 }),
+    ).toBe(1);
+    expect(
+      await bookings.countBy({ scheduleId: session.id, row: 1, seat: 3 }),
+    ).toBe(b.status === 200 ? 1 : 0);
   });
 
   it('books different films in one order', async () => {
@@ -216,5 +270,47 @@ describe('FILM! API', () => {
     const { body } = await getSchedule().expect(200);
     expect(body.items[0].taken.includes('1:5')).toBe(a.status === 200);
     expect(body.items[0].taken.includes('1:6')).toBe(b.status === 200);
+  });
+
+  it('migrates existing bookings and restores their tickets on rollback', async () => {
+    const runner = database.createQueryRunner();
+    const migration = new CreateBookings1767000001000();
+    const tickets = [1, 2].map((seat) => ({
+      ...ticket,
+      seat,
+      id: randomUUID(),
+      daytime: session.daytime,
+      price: session.price,
+    }));
+    const legacy = [{ ...contacts, tickets }];
+    await runner.startTransaction();
+    try {
+      await migration.down(runner);
+      await runner.query(
+        'UPDATE schedules SET bookings = $1, taken = $2 WHERE id = $3',
+        [JSON.stringify(legacy), ['1:1', '1:2'], session.id],
+      );
+      await migration.up(runner);
+      const rows = await runner.query(
+        'SELECT id, order_id, email, phone FROM bookings WHERE schedule_id = $1 ORDER BY seat',
+        [session.id],
+      );
+      expect(rows).toEqual(
+        tickets.map(({ id }) => ({
+          id,
+          order_id: tickets[0].id,
+          ...contacts,
+        })),
+      );
+      await migration.down(runner);
+      const restored = await runner.query(
+        'SELECT bookings, taken FROM schedules WHERE id = $1',
+        [session.id],
+      );
+      expect(restored).toEqual([{ bookings: legacy, taken: ['1:1', '1:2'] }]);
+    } finally {
+      await runner.rollbackTransaction();
+      await runner.release();
+    }
   });
 });
