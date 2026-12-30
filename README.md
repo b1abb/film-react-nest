@@ -1,6 +1,6 @@
 # FILM!
 
-[Открыть сайт](http://130.193.44.53/) · [Каталог фильмов в API](http://130.193.44.53/api/afisha/films)
+[Открыть сайт](https://film-b1abb.nomorepartiessite.ru/) · [Каталог фильмов в API](https://api.film-b1abb.nomorepartiessite.ru/api/afisha/films)
 
 ## Установка
 
@@ -72,17 +72,21 @@ Nginx отдаёт сайт на [localhost](http://localhost) и передаё
 в общий том и завершает работу с кодом 0. PostgreSQL и pgAdmin хранят
 данные в отдельных томах.
 
-При старте бэкенд создаёт таблицы миграцией TypeORM. После запуска
-загрузите тестовый каталог из корня репозитория:
+При старте бэкенд создаёт таблицы миграциями TypeORM. Дождитесь статуса
+`healthy` у бэкенда и загрузите тестовый каталог из корня репозитория.
 
 ```bash
-docker compose exec -T database sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
-  < backend/test/postgres_initial_stub.sql
+cat backend/test/prac.init.sql backend/test/prac.films.sql backend/test/prac.schedules.sql | \
+  docker compose exec -T database sh -c 'psql -v ON_ERROR_STOP=1 -1 -f - -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
 В [pgAdmin](http://localhost:8080) войдите с учётными данными из `.env`.
 Для подключения к PostgreSQL укажите хост `database`, порт `5432` и
 значения `DATABASE_NAME`, `DATABASE_USERNAME` и `DATABASE_PASSWORD`.
+Для ручной загрузки в Query Tool по очереди выполните файлы из `backend/test`.
+`prac.init.sql` проверяет готовность таблиц после миграций, `prac.films.sql`
+добавляет фильмы, `prac.schedules.sql` добавляет сеансы. Повторный запуск
+сохраняет существующие записи и занятые места.
 
 Формат логов задаётся через `LOG_FORMAT`. Доступны `dev`, `json`
 и `tskv`. Docker Compose по умолчанию использует JSON.
@@ -95,7 +99,7 @@ docker compose exec -T database sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USE
 коммита. Чтобы запустить эту версию, задайте `IMAGE_TAG` в `.env`.
 
 На сервер с Docker Compose скопируйте `docker-compose.yml`, `.env.example`
-и `backend/test/postgres_initial_stub.sql`, сохранив путь к SQL-файлу.
+и три файла `backend/test/prac.*.sql`, сохранив структуру каталогов.
 Создайте `.env` по примеру и задайте собственные пароли. При необходимости
 укажите нужный префикс образов в `IMAGE_PREFIX` и SHA релиза в `IMAGE_TAG`.
 Для приватных пакетов предварительно авторизуйтесь в GHCR с доступом на чтение.
@@ -112,3 +116,23 @@ docker compose ps -a
 запуске. Для доступа к pgAdmin на сервере используйте SSH-туннель
 `ssh -L 8080:127.0.0.1:8080 user@server`. PostgreSQL доступен внутри
 сети Compose.
+
+### HTTPS на учебном сервере
+
+Для доменов FILM! на сервере также нужны `docker-compose.https.yml`
+и `nginx/https.conf`. У обоих доменов должна быть A-запись с публичным
+IP сервера. Откройте TCP-порты 80 и 443. После запуска HTTP-версии
+выпустите сертификат через Certbot на хосте. Команда рассчитана на имя
+Compose-проекта `film`.
+
+```bash
+sudo certbot certonly --webroot \
+  -w "$(sudo docker volume inspect film_frontend-files --format '{{.Mountpoint}}')" \
+  -d film-b1abb.nomorepartiessite.ru -d api.film-b1abb.nomorepartiessite.ru
+```
+
+Добавьте в серверный `.env` строку
+`COMPOSE_FILE=docker-compose.yml:docker-compose.https.yml` и выполните
+`docker compose up -d --no-deps --no-build nginx`. Для продления сертификата
+на сервере включён `certbot.timer`. После продления хук Certbot проверяет
+конфигурацию и перезагружает Nginx. Ключи хранятся на сервере в `/etc/letsencrypt`.

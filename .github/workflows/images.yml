@@ -40,4 +40,7 @@ jobs:
             ${{ steps.image.outputs.name }}:${{ github.ref_name == 'main' && 'latest' || github.ref_name }}
             ${{ steps.image.outputs.name }}:${{ github.sha }}
       - name: Verify published image
-        run: docker buildx imagetools inspect "${{ steps.image.outputs.name }}:${{ github.sha }}"
+        run: |
+          image="${{ steps.image.outputs.name }}:${{ github.sha }}"
+          docker buildx imagetools inspect "$image"
+          docker pull --platform linux/amd64 "$image"

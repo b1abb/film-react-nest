@@ -58,9 +58,13 @@ describe('FILM! API', () => {
     await app.init();
 
     database = app.get(DataSource);
-    await database.query(
-      readFileSync(join(__dirname, 'postgres_initial_stub.sql'), 'utf8'),
-    );
+    await database.transaction(async (manager) => {
+      for (const step of ['init', 'films', 'schedules']) {
+        await manager.query(
+          readFileSync(join(__dirname, `prac.${step}.sql`), 'utf8'),
+        );
+      }
+    });
 
     catalog = await database.getRepository(Film).find({ order: { id: 'ASC' } });
     [film, otherFilm] = catalog;
