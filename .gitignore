@@ -1,2 +1,5 @@
 node_modules
 .idea
+
+# Local Docker Compose configuration
+/.env

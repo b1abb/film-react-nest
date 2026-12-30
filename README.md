@@ -1,5 +1,7 @@
 # FILM!
 
+[Открыть сайт](http://130.193.44.53/) · [Каталог фильмов в API](http://130.193.44.53/api/afisha/films)
+
 ## Установка
 
 ### PostgreSQL
@@ -54,3 +56,59 @@ BASE_URL=http://localhost:3000/api/afisha/ bash api/run.sh
 ```bash
 TEST_DATABASE_URL=postgresql://user:password@127.0.0.1:5432/practicum_test npm run test:e2e -- --runInBand
 ```
+
+## Запуск в Docker
+
+Из корня репозитория:
+
+```bash
+cp .env.example .env
+docker compose up -d --build
+docker compose ps -a
+```
+
+Nginx отдаёт сайт на [localhost](http://localhost) и передаёт запросы
+`/api/` и `/content/` в NestJS. Сервис `frontend` копирует сборку
+в общий том и завершает работу с кодом 0. PostgreSQL и pgAdmin хранят
+данные в отдельных томах.
+
+При старте бэкенд создаёт таблицы миграцией TypeORM. После запуска
+загрузите тестовый каталог из корня репозитория:
+
+```bash
+docker compose exec -T database sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+  < backend/test/postgres_initial_stub.sql
+```
+
+В [pgAdmin](http://localhost:8080) войдите с учётными данными из `.env`.
+Для подключения к PostgreSQL укажите хост `database`, порт `5432` и
+значения `DATABASE_NAME`, `DATABASE_USERNAME` и `DATABASE_PASSWORD`.
+
+Формат логов задаётся через `LOG_FORMAT`. Доступны `dev`, `json`
+и `tskv`. Docker Compose по умолчанию использует JSON.
+
+## Развёртывание из GHCR
+
+При обновлении `main` GitHub Actions собирает образы `backend`,
+`frontend` и `nginx` и публикует их с тегами `latest` и SHA коммита.
+Для ветки `review-2-deploy` используются теги `review-2-deploy` и SHA
+коммита. Чтобы запустить эту версию, задайте `IMAGE_TAG` в `.env`.
+
+На сервер с Docker Compose скопируйте `docker-compose.yml`, `.env.example`
+и `backend/test/postgres_initial_stub.sql`, сохранив путь к SQL-файлу.
+Создайте `.env` по примеру и задайте собственные пароли. При необходимости
+укажите нужный префикс образов в `IMAGE_PREFIX` и SHA релиза в `IMAGE_TAG`.
+Для приватных пакетов предварительно авторизуйтесь в GHCR с доступом на чтение.
+Для прямого доступа к Nginx по публичному IP задайте `HTTP_HOST=0.0.0.0`
+и откройте TCP-порт `HTTP_PORT` в группе безопасности сервера.
+
+```bash
+docker compose pull
+docker compose up -d --no-build --pull never
+docker compose ps -a
+```
+
+При первом запуске загрузите каталог той же командой, что и при локальном
+запуске. Для доступа к pgAdmin на сервере используйте SSH-туннель
+`ssh -L 8080:127.0.0.1:8080 user@server`. PostgreSQL доступен внутри
+сети Compose.
