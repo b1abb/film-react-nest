@@ -1,0 +1,8 @@
+services:
+  nginx:
+    ports:
+      - "443:443"
+    volumes:
+      - ./nginx/https.conf:/etc/nginx/conf.d/default.conf:ro
+      - /etc/letsencrypt/live/film-b1abb.nomorepartiessite.ru:/etc/letsencrypt/live/film-b1abb.nomorepartiessite.ru:ro
+      - /etc/letsencrypt/archive/film-b1abb.nomorepartiessite.ru:/etc/letsencrypt/archive/film-b1abb.nomorepartiessite.ru:ro
